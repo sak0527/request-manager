@@ -35,3 +35,18 @@ button.small{width:auto;padding:6px 12px;margin:0;font-size:12px}
 <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h2 style="margin:0">کارتابل</h2><button class="success small" onclick="exportExcel()">خروجی اکسل</button></div><div id="inboxList">در حال بارگذاری...</div></div>
 <div class="card hidden" id="detailBox"><h2>جزئیات درخواست</h2><div id="detailContent"></div><button class="secondary" onclick="closeDetail()">بستن</button></div>
 </div></div><script>
+var token=localStorage.getItem("token")||"",me=null,lastInbox=[];
+function toFa(s){var m=["۰","۱","۲","۳","۴","۵","۶","۷","۸","۹"];return String(s).replace(/[0-9]/g,d=>m[Number(d)])}
+function formatMoney(v){if(v===null||v===undefined||v==="")return "-";var n=Number(v);if(isNaN(n))return String(v);var p=Math.round(n).toString().split(".");p[0]=p[0].replace(/\B(?=(\d{3})+(?!\d))/g,",");return toFa(p.join("."))}
+function updateTodayDate(){try{var n=new Date();document.getElementById("todayDate").textContent=n.toLocaleDateString("fa-IR-u-ca-persian",{weekday:"long",year:"numeric",month:"long",day:"numeric"})}catch(e){}}
+function api(p,m,b){if(!m)m="GET";var h={"Content-Type":"application/json"};if(token)h["Authorization"]="Bearer "+token;return fetch(p,{method:m,headers:h,body:b?JSON.stringify(b):undefined}).then(r=>r.json().catch(()=>({})).then(d=>{if(!r.ok)throw new Error(d.error||"خطا");return d}))}
+function doLogin(){api("/api/login","POST",{username:document.getElementById("username").value.trim(),password:document.getElementById("password").value}).then(d=>{token=d.token;localStorage.setItem("token",token);me=d.user;showApp()}).catch(e=>alert("خطا: "+e.message))}
+function doLogout(){token="";me=null;localStorage.removeItem("token");document.getElementById("appView").classList.add("hidden");document.getElementById("loginView").classList.remove("hidden")}
+function showApp(){document.getElementById("loginView").classList.add("hidden");document.getElementById("appView").classList.remove("hidden");document.getElementById("meName").textContent=me.display_name||me.username;document.getElementById("meRole").textContent=me.role;document.getElementById("createBox").classList.toggle("hidden",!(me.role==="requester"||me.role==="super_admin"));loadInbox()}
+function showProfile(){document.getElementById("profName").value=me.display_name||"";document.getElementById("oldPass").value="";document.getElementById("newPass").value="";document.getElementById("profileBox").classList.remove("hidden")}
+function hideProfile(){document.getElementById("profileBox").classList.add("hidden")}
+function saveProfile(){var n=document.getElementById("profName").value.trim();if(!n){alert("نام الزامی است");return}api("/api/me/update","POST",{display_name:n}).then(()=>{me.display_name=n;document.getElementById("meName").textContent=n;alert("ذخیره شد")}).catch(e=>alert(e.message))}
+function changePassword(){var o=document.getElementById("oldPass").value,n=document.getElementById("newPass").value;if(!o||!n){alert("رمز فعلی و جدید الزامی است");return}api("/api/me/password","POST",{old_password:o,new_password:n}).then(()=>{alert("رمز تغییر کرد");document.getElementById("oldPass").value="";document.getElementById("newPass").value=""}).catch(e=>alert(e.message))}
+function statusFa(s){return {submitted:"ثبت شده",reviewing:"در حال بررسی",approved:"تأیید شده",in_progress:"در حال اجرا",completed:"خاتمه یافته",returned:"برگشتی"}[s]||s}
+function ringHtml(p){var d=(p/100)*360;return '<div class="ring" style="background:conic-gradient(#1a56db '+d+'deg,#e2e8f0 0deg)">'+toFa(p||0)+'٪</div>'}
+var GUIDE="ثبت درخواست ۱۰-۱۵ درصد؛ تأیید اعتبار ۱۵-۴۰ درصد؛ مرحله خرید ۴۰-۶۰ درصد؛ مرحله اجرا ۶۰-۱۰۰ درصد";
