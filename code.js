@@ -62,3 +62,53 @@ function doComplete(id){api("/api/supervise","POST",{request_id:id,progress:100,
 function exportExcel(){var rows=lastInbox;if(!rows.length)return alert("خالی است");var h='<html><head><meta charset="utf-8"></head><body><table border="1" dir="rtl"><tr><th>شناسه</th><th>عنوان</th><th>درخواست دهنده</th><th>وضعیت</th><th>مبلغ نیاز</th><th>بودجه</th><th>کمبود</th><th>اهمیت</th><th>پیشرفت</th><th>تاریخ</th></tr>';rows.forEach(r=>{var s=(r.required_amount>0&&r.budget&&r.budget<r.required_amount)?(r.required_amount-r.budget):"";h+='<tr><td>'+r.id+'</td><td>'+r.title+'</td><td>'+(r.requester_name||"")+'</td><td>'+statusFa(r.status)+'</td><td>'+(r.required_amount||0)+'</td><td>'+(r.budget||0)+'</td><td>'+s+'</td><td>'+(r.priority||"")+'</td><td>'+(r.progress||0)+'%</td><td>'+new Date(r.created_at).toLocaleDateString("fa-IR")+'</td></tr>'});h+="</table></body></html>";var b=new Blob([h],{type:"application/vnd.ms-excel"});var u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download="requests.xls";a.click();URL.revokeObjectURL(u)}
 (function(){updateTodayDate();if(token)api("/api/me").then(u=>{me=u;showApp()}).catch(doLogout)})();
 </script></body></html>`;
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+    const json = (d, s) => new Response(JSON.stringify(d), { status: s || 200, headers: { "Content-Type": "application/json;charset=utf-8" } });
+    const err = (m, s) => json({ error: m }, s || 400);
+    const sha256 = async (t) => { const d = new TextEncoder().encode(t); const h = await crypto.subtle.digest("SHA-256", d); return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join(""); };
+    const randomToken = () => { const b = new Uint8Array(32); crypto.getRandomValues(b); return Array.from(b).map(x => x.toString(16).padStart(2, "0")).join(""); };
+    const getUser = async (r) => { const a = r.headers.get("Authorization") || ""; const t = a.replace("Bearer ", "").trim(); if (!t) return null; return await env.DB.prepare("SELECT u.id,u.username,u.password_hash,u.display_name,u.role FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.token=? AND s.expires_at>datetime('now')").bind(t).first(); };
+    const createSession = async (uid) => { const t = randomToken(); await env.DB.prepare("INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,datetime('now','+7 days'))").bind(t, uid).run(); return t; };
+    try {
+      if (path === "/" && method === "GET") return new Response(HTML, { headers: { "Content-Type": "text/html;charset=utf-8" } });
+      if (path === "/api/login" && method === "POST") {
+        const b = await request.json();
+        if (!b.username || !b.password) return err("نام کاربری و رمز الزامی است");
+        const u = await env.DB.prepare("SELECT * FROM users WHERE username=?").bind(b.username).first();
+        if (!u || (await sha256(b.password)) !== u.password_hash) return err("نام کاربری یا رمز اشتباه است", 401);
+        const t = await createSession(u.id);
+        return json({ token: t, user: { id: u.id, username: u.username, display_name: u.display_name, role: u.role } });
+      }
+      const user = await getUser(request);
+      if (!user) return err("احراز هویت نشده", 401);
+      if (path === "/api/me" && method === "GET") return json({ id: user.id, username: user.username, display_name: user.display_name, role: user.role });
+      if (path === "/api/me/update" && method === "POST") { const b = await request.json(); const n = (b.display_name || "").trim(); if (!n) return err("نام الزامی است"); await env.DB.prepare("UPDATE users SET display_name=? WHERE id=?").bind(n, user.id).run(); return json({ ok: true }); }
+      if (path === "/api/me/password" && method === "POST") { const b = await request.json(); if (!b.old_password || !b.new_password || b.new_password.length < 6) return err("رمز جدید باید حداقل ۶ کاراکتر باشد"); if ((await sha256(b.old_password)) !== user.password_hash) return err("رمز فعلی اشتباه است", 403); await env.DB.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(await sha256(b.new_password), user.id).run(); return json({ ok: true }); }
+      if (path === "/api/inbox" && method === "GET") {
+        let q;
+        if (user.role === "requester") q = await env.DB.prepare("SELECT r.*,u.display_name AS requester_name FROM requests r JOIN users u ON u.id=r.requester_id WHERE r.requester_id=? ORDER BY r.updated_at DESC").bind(user.id).all();
+        else if (user.role === "reviewer") q = await env.DB.prepare("SELECT r.*,u.display_name AS requester_name FROM requests r JOIN users u ON u.id=r.requester_id WHERE r.status IN ('submitted','reviewing','returned') AND r.reviewer_id IS NULL ORDER BY r.updated_at ASC").all();
+        else if (user.role === "approver") q = await env.DB.prepare("SELECT r.*,u.display_name AS requester_name FROM requests r JOIN users u ON u.id=r.requester_id WHERE r.status='approved' AND r.approver_id IS NULL ORDER BY r.updated_at ASC").all();
+        else if (user.role === "supervisor") q = await env.DB.prepare("SELECT r.*,u.display_name AS requester_name FROM requests r JOIN users u ON u.id=r.requester_id WHERE r.status='in_progress' ORDER BY r.updated_at ASC").all();
+        else q = await env.DB.prepare("SELECT r.*,u.display_name AS requester_name FROM requests r JOIN users u ON u.id=r.requester_id ORDER BY r.updated_at DESC").all();
+        return json(q.results);
+      }
+      if (path.startsWith("/api/request/") && method === "GET") {
+        const id = Number(path.split("/")[3]);
+        const r = await env.DB.prepare("SELECT r.*,u.display_name AS requester_name FROM requests r JOIN users u ON u.id=r.requester_id WHERE r.id=?").bind(id).first();
+        if (!r) return err("یافت نشد", 404);
+        const l = await env.DB.prepare("SELECT l.*,u.display_name AS actor_name FROM workflow_logs l JOIN users u ON u.id=l.actor_id WHERE l.request_id=? ORDER BY l.created_at ASC").bind(id).all();
+        return json({ request: r, logs: l.results });
+      }
+      if (path === "/api/request" && method === "POST") { const b = await request.json(); if (!b.title || !b.title.trim()) return err("عنوان الزامی است"); const r = await env.DB.prepare("INSERT INTO requests (title,description,requester_id,status) VALUES (?,?,?,'submitted')").bind(b.title.trim(), b.description || "", user.id).run(); await env.DB.prepare("INSERT INTO workflow_logs (request_id,actor_id,action,from_status,to_status,note) VALUES (?,?,'submit',NULL,'submitted',?)").bind(r.meta.last_row_id, user.id, b.title).run(); return json({ id: r.meta.last_row_id }); }
+      if (path === "/api/review" && method === "POST") { const b = await request.json(); if (!b.amount || b.amount <= 0) return err("مبلغ باید بزرگتر از صفر باشد"); const r = await env.DB.prepare("UPDATE requests SET status='approved',reviewer_id=?,review_notes=?,required_amount=?,reviewed_at=datetime('now') WHERE id=? AND status IN ('submitted','reviewing','returned') AND reviewer_id IS NULL").bind(user.id, b.notes || "", b.amount, b.request_id).run(); if (r.meta.changes === 0) return err("قبلاً پردازش شده", 409); await env.DB.prepare("INSERT INTO workflow_logs (request_id,actor_id,action,from_status,to_status,note) VALUES (?,?,'review','reviewing','approved',?)").bind(b.request_id, user.id, (b.notes || "") + " مبلغ:" + b.amount).run(); return json({ ok: true }); }
+      if (path === "/api/approve" && method === "POST") { const b = await request.json(); const r = await env.DB.prepare("UPDATE requests SET status='in_progress',approver_id=?,budget=?,priority=?,approved_at=datetime('now') WHERE id=? AND status='approved' AND approver_id IS NULL").bind(user.id, b.budget || 0, b.priority || "medium", b.request_id).run(); if (r.meta.changes === 0) return err("قبلاً پردازش شده", 409); await env.DB.prepare("INSERT INTO workflow_logs (request_id,actor_id,action,from_status,to_status,note) VALUES (?,?,'approve','approved','in_progress',?)").bind(b.request_id, user.id, "بودجه:" + b.budget).run(); return json({ ok: true }); }
+      if (path === "/api/supervise" && method === "POST") { const b = await request.json(); const c = await env.DB.prepare("SELECT status FROM requests WHERE id=?").bind(b.request_id).first(); if (!c || c.status !== "in_progress") return err("در مرحله نظارت نیست", 409); if (b.action === "return") { if (!b.note || !b.note.trim()) return err("علت بازگشت الزامی است"); await env.DB.prepare("UPDATE requests SET status='reviewing',reviewer_id=NULL,required_amount=NULL,progress=? WHERE id=?").bind(b.progress || 0, b.request_id).run(); await env.DB.prepare("INSERT INTO workflow_logs (request_id,actor_id,action,from_status,to_status,note) VALUES (?,?,'return','in_progress','reviewing',?)").bind(b.request_id, user.id, b.note).run(); } else if (b.action === "complete") { await env.DB.prepare("UPDATE requests SET status='completed',progress=100 WHERE id=?").bind(b.request_id).run(); await env.DB.prepare("INSERT INTO workflow_logs (request_id,actor_id,action,from_status,to_status,note) VALUES (?,?,'complete','in_progress','completed',?)").bind(b.request_id, user.id, b.note || "خاتمه").run(); } else { if (b.progress < 0 || b.progress > 100) return err("درصد ۰ تا ۱۰۰"); await env.DB.prepare("UPDATE requests SET progress=? WHERE id=?").bind(b.progress, b.request_id).run(); await env.DB.prepare("INSERT INTO workflow_logs (request_id,actor_id,action,from_status,to_status,note) VALUES (?,?,'progress_update','in_progress','in_progress',?)").bind(b.request_id, user.id, "پیشرفت:" + b.progress + "%").run(); } return json({ ok: true }); }
+      return err("مسیر یافت نشد", 404);
+    } catch (e) { return json({ error: "خطای سرور: " + e.message }, 500); }
+  }
+};
